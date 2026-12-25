@@ -25,7 +25,8 @@ from odf.text import P
 from lxml import etree 
 
 # Local imports
-from process_IBKR_dividends import look_for_currency_rate, round_decimal
+from process_IBKR_dividends import round_decimal
+from currency_converter import look_for_currency_rate
 
 
 # Set higher precision for Decimal
@@ -325,25 +326,25 @@ def process_closing_trades(elements, opens, convert_date=False):
                 buy_rate = rate_close
                 sell_rate = rate_open
 
-            # Compute BGN values (precisely first, then round to 0.01)
+            # Compute EUR values (precisely first, then round to 0.01)
             if pos_type == "LONG":
-                buy_bgn = gross_open * buy_rate
-                sell_bgn = gross_close * sell_rate
+                buy_eur = gross_open * buy_rate
+                sell_eur = gross_close * sell_rate
             else:
-                sell_bgn = gross_open * sell_rate
-                buy_bgn = gross_close * buy_rate
+                sell_eur = gross_open * sell_rate
+                buy_eur = gross_close * buy_rate
 
             # Round the computed gross values to 0.01
-            buy_bgn = buy_bgn.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-            sell_bgn = sell_bgn.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            buy_eur = buy_eur.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            sell_eur = sell_eur.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
-            profit_bgn = None
-            loss_bgn = None
-            pl = (sell_bgn - buy_bgn).quantize(Decimal("0.01"))
+            profit_eur = None
+            loss_eur = None
+            pl = (sell_eur - buy_eur).quantize(Decimal("0.01"))
             if pl >= 0:
-                profit_bgn = pl
+                profit_eur = pl
             else:
-                loss_bgn = -pl
+                loss_eur = -pl
 
             description = el.get("description") if pos_type == "LONG" else op.get("description", "") if op else ""
             
@@ -363,10 +364,10 @@ def process_closing_trades(elements, opens, convert_date=False):
                 "ClosePricePerShare": f"{close_price}",
                 "OpenGrossTotal": f"{gross_open}",
                 "CloseGrossTotal": f"{gross_close}",
-                "BuyGrossBGN": f"{buy_bgn}",
-                "SellGrossBGN": f"{sell_bgn}",
-                "ProfitBGN": f"{profit_bgn}" if profit_bgn else "",
-                "LossBGN": f"{loss_bgn}" if loss_bgn else "",
+                "BuyGrossEUR": f"{buy_eur}",
+                "SellGrossEUR": f"{sell_eur}",
+                "ProfitEUR": f"{profit_eur}" if profit_eur else "",
+                "LossEUR": f"{loss_eur}" if loss_eur else "",
                 "assetCategory": el.get("assetCategory") if pos_type == "LONG" else op.get("assetCategory", "") if op else "",
                 "subCategory": el.get("subCategory") if pos_type == "LONG" else op.get("subCategory", "") if op else "",
                 "symbol": el.get("symbol") if pos_type == "LONG" else op.get("symbol", "") if op else "",
@@ -430,7 +431,7 @@ def collect_open_positions(flex_files, opens, convert_date=False):
             price_in_currency = ""
             date_formatted = ""
             currency_output = ""
-            price_bgn = ""
+            price_eur = ""
 
             print(f"[debug] Looking for trade {originating_txn_id}...")
             trade = trades_by_txn.get(originating_txn_id)
@@ -501,7 +502,7 @@ def collect_open_positions(flex_files, opens, convert_date=False):
                 print(f"[debug]:      No OPEN date (for Open Positions sheet) changes because of time zones. Context: {symbol} \"{description}\" open_datetime={open_datetime} position={position}")
 
             currency_rate_output = Decimal(look_for_currency_rate(currency_output, date_formatted))
-            price_bgn = (currency_rate_output * Decimal(price_in_currency)).quantize(Decimal("0.01"))
+            price_eur = (currency_rate_output * Decimal(price_in_currency)).quantize(Decimal("0.01"))
 
             open_positions.append({
                 "toDate": to_date_formatted,
@@ -512,7 +513,7 @@ def collect_open_positions(flex_files, opens, convert_date=False):
                 "count": position,
                 "date": date_formatted,
                 "price_in_currency": price_in_currency,
-                "price": price_bgn,
+                "price": price_eur,
                 "assetCategory": pos.get("assetCategory", ""),
                 "subCategory": pos.get("subCategory", ""),
                 "symbol": symbol,
@@ -671,30 +672,30 @@ def process_dividends_from_xml(xml_dir: str, convert_date: bool = False) -> Tupl
             print(f"[debug]:      No dividend date changes because of time zones. Context: {symbol} \"{name}\" date_time_raw: {date_time_raw}")
         
         # Pass the DD.MM.YYYY formatted date to look_for_currency_rate
-        bgn_rate = Decimal(look_for_currency_rate(currency, dividend_date)) if currency != 'BGN' and dividend_date else Decimal('1.0')
+        eur_rate = Decimal(look_for_currency_rate(currency, dividend_date)) if currency != 'EUR' and dividend_date else Decimal('1.0')
 
-        print(f"[debug]: Currency rate for {currency} at {dividend_date} is {bgn_rate}. Context: {symbol} \"{name}\" date_time_raw: {date_time_raw}")
+        print(f"[debug]: Currency rate for {currency} at {dividend_date} is {eur_rate}. Context: {symbol} \"{name}\" date_time_raw: {date_time_raw}")
 
         if total_tax_amount > 0:
             print(f"ERROR: positive withholding tax encountered!  Context: {symbol} \"{name}\" date_time_raw: {date_time_raw}, withheld tax: {total_tax_amount}")
 
         total_tax_amount = abs(total_tax_amount) # the tax is negative in Flex Query data, but positive in the output data
 
-        dividend_bgn = (total_dividend_amount * bgn_rate).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-        withholding_tax_bgn = (total_tax_amount * bgn_rate).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        dividend_eur = (total_dividend_amount * eur_rate).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        withholding_tax_eur = (total_tax_amount * eur_rate).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
 
         income_code = "8141" # hardcoded
 
-        permitted_tax_credit = round_decimal(dividend_bgn * Decimal("0.05"))
+        permitted_tax_credit = round_decimal(dividend_eur * Decimal("0.05"))
 
-        if withholding_tax_bgn == Decimal("0"):
+        if withholding_tax_eur == Decimal("0"):
             tax_due = permitted_tax_credit
         else:
-            tax_due = max(Decimal("0"), permitted_tax_credit - withholding_tax_bgn)
+            tax_due = max(Decimal("0"), permitted_tax_credit - withholding_tax_eur)
 
-        applied_tax_credit = min(withholding_tax_bgn, permitted_tax_credit)
+        applied_tax_credit = min(withholding_tax_eur, permitted_tax_credit)
 
-        if withholding_tax_bgn == Decimal("0"):
+        if withholding_tax_eur == Decimal("0"):
             method = "3"
             permitted_tax_credit = 0 # for consistency with nap-autopilot
         else:
@@ -704,8 +705,8 @@ def process_dividends_from_xml(xml_dir: str, convert_date: bool = False) -> Tupl
         dividends_nap_autopilot_data.append({
             "name": name,
             "country": country,
-            "sum": dividend_bgn,
-            "paidtax": withholding_tax_bgn
+            "sum": dividend_eur,
+            "paidtax": withholding_tax_eur
         })
 
         # Data for dividends-sheet
@@ -716,9 +717,9 @@ def process_dividends_from_xml(xml_dir: str, convert_date: bool = False) -> Tupl
             "dividend": total_dividend_amount,
             "withholding tax": total_tax_amount,
             "date": dividend_date,
-            "currency rate": bgn_rate,
-            "dividend BGN": dividend_bgn,
-            "withholding tax BGN": withholding_tax_bgn,
+            "currency rate": eur_rate,
+            "dividend EUR": dividend_eur,
+            "withholding tax EUR": withholding_tax_eur,
             "permitted tax credit": permitted_tax_credit,
             "method": method,
             "applied tax credit": applied_tax_credit,
@@ -732,8 +733,8 @@ def process_dividends_from_xml(xml_dir: str, convert_date: bool = False) -> Tupl
             "country": country,
             "income code": income_code,
             "method": method,
-            "dividend BGN": dividend_bgn,
-            "withholding tax BGN": withholding_tax_bgn,
+            "dividend EUR": dividend_eur,
+            "withholding tax EUR": withholding_tax_eur,
             "permitted tax credit": permitted_tax_credit,
             "applied tax credit": applied_tax_credit,
             "tax due": tax_due
@@ -807,18 +808,18 @@ def process_interest_from_xml(xml_dir: str) -> List[Dict]:
                         'amount': amount,
                         'currency': currency,
                         'currency rate': '',
-                        'amount BGN': '',
+                        'amount EUR': '',
                         'withholding tax': '',
-                        'withholding tax BGN': '',
+                        'withholding tax EUR': '',
                         'withholding tax date mismatch': ''
                     }
                     
                     # Attempt currency conversion for SYEP
                     if currency and date_formatted:
                         try:
-                            bgn_rate = Decimal(look_for_currency_rate(currency, date_formatted))
-                            syep_record['currency rate'] = bgn_rate
-                            syep_record['amount BGN'] = (amount * bgn_rate).quantize(Decimal('0.01'))
+                            eur_rate = Decimal(look_for_currency_rate(currency, date_formatted))
+                            syep_record['currency rate'] = eur_rate
+                            syep_record['amount EUR'] = (amount * eur_rate).quantize(Decimal('0.01'))
                         except Exception as e:
                             print(f"WARNING: SYEP currency conversion failed for {currency}: {str(e)}")
                     
@@ -884,12 +885,12 @@ def process_interest_from_xml(xml_dir: str) -> List[Dict]:
             continue
 
         # --- Currency Conversion ---
-        bgn_rate = ''
-        amount_bgn = ''
+        eur_rate = ''
+        amount_eur = ''
         if currency and interest['date']:
             try:
-                bgn_rate = Decimal(look_for_currency_rate(currency, interest['date']))
-                amount_bgn = (interest['amount'] * bgn_rate).quantize(Decimal('0.01'))
+                eur_rate = Decimal(look_for_currency_rate(currency, interest['date']))
+                amount_eur = (interest['amount'] * eur_rate).quantize(Decimal('0.01'))
             except Exception as e:
                 print(f"WARNING: Currency conversion failed for {currency}: {str(e)}")
 
@@ -897,7 +898,7 @@ def process_interest_from_xml(xml_dir: str) -> List[Dict]:
 
         # --- Tax Processing ---
         total_tax = Decimal('0')
-        total_tax_bgn = Decimal('0')
+        total_tax_eur = Decimal('0')
         date_mismatch = False
         
         for tax in taxes:
@@ -920,27 +921,27 @@ def process_interest_from_xml(xml_dir: str) -> List[Dict]:
                     tax_date = tax['date']
                     tax_currency_rate = Decimal(look_for_currency_rate(currency, tax_date))
                     tax_amount = tax['amount']
-                    tax_piece_bgn = (tax_amount * tax_currency_rate).quantize(Decimal('0.01'))
+                    tax_piece_eur = (tax_amount * tax_currency_rate).quantize(Decimal('0.01'))
                     tax_desc=tax.get('description', '')
-                    print(f"debug: {tax_amount} {currency} -> {tax_piece_bgn} BGN / currency rate: {tax_currency_rate} date: {tax_date} / {tax_desc}")
-                    total_tax_bgn += tax_piece_bgn
+                    print(f"debug: {tax_amount} {currency} -> {tax_piece_eur} EUR / currency rate: {tax_currency_rate} date: {tax_date} / {tax_desc}")
+                    total_tax_eur += tax_piece_eur
                 except Exception as e:
                     print(f"WARNING: Tax conversion failed for tax on {tax['date']}: {str(e)}")
                     tax_conversion_failed = True
 
             if tax_conversion_failed:
-                total_tax_bgn = "COMPUTATION FAILED"
+                total_tax_eur = "COMPUTATION FAILED"
             else:
-                if total_tax_bgn > 0:
-                    print(f"WARNING: Positive tax in BGN (total_tax_bgn) of {total_tax_bgn} for {currency} {month_year}")
-                total_tax_bgn = abs(total_tax_bgn)
+                if total_tax_eur > 0:
+                    print(f"WARNING: Positive tax in EUR (total_tax_eur) of {total_tax_eur} for {currency} {month_year}")
+                total_tax_eur = abs(total_tax_eur)
 
 
-            print(f"debug: Net tax for {currency} {month_year}: {total_tax} {currency} (BGN: {total_tax_bgn})")
+            print(f"debug: Net tax for {currency} {month_year}: {total_tax} {currency} (EUR: {total_tax_eur})")
 
         else:
             try:
-                total_tax_bgn = (total_tax * bgn_rate).quantize(Decimal('0.01'))
+                total_tax_eur = (total_tax * eur_rate).quantize(Decimal('0.01'))
             except:
                 print(f"WARNING: Tax conversion failed for {currency} {month_year}")
 
@@ -949,10 +950,10 @@ def process_interest_from_xml(xml_dir: str) -> List[Dict]:
             'date': interest['date'],
             'amount': interest['amount'],
             'currency': currency,
-            'currency rate': bgn_rate,
-            'amount BGN': amount_bgn,
+            'currency rate': eur_rate,
+            'amount EUR': amount_eur,
             'withholding tax': total_tax if taxes else '',
-            'withholding tax BGN': total_tax_bgn if taxes else '',
+            'withholding tax EUR': total_tax_eur if taxes else '',
             'withholding tax date mismatch': 'yes' if date_mismatch else ''
         })
 
@@ -1137,7 +1138,7 @@ def write_ods_with_totals(output_dir, sheets, output_file_name):
         headers = realized_sheet["headers"]
         rows = realized_sheet["rows"] # Data rows, not including header
 
-        total_fields = ["BuyGrossBGN", "SellGrossBGN", "ProfitBGN", "LossBGN"]
+        total_fields = ["BuyGrossEUR", "SellGrossEUR", "ProfitEUR", "LossEUR"]
 
         for field in total_fields:
             if field not in headers:
@@ -1158,42 +1159,42 @@ def write_ods_with_totals(output_dir, sheets, output_file_name):
             row.addElement(cell)
             totals_sheet.addElement(row)
 
-        # Total Net Profit (BGN)
-        if "ProfitBGN" in headers and "LossBGN" in headers:
+        # Total Net Profit (EUR)
+        if "ProfitEUR" in headers and "LossEUR" in headers:
             row = TableRow()
             # Label cell
             cell = TableCell()
-            cell.addElement(P(text="Total Net Profit (BGN)"))
+            cell.addElement(P(text="Total Net Profit (EUR)"))
             row.addElement(cell)
 
             # Formula cell
-            p_col = chr(65 + headers.index("ProfitBGN"))
-            l_col = chr(65 + headers.index("LossBGN"))
+            p_col = chr(65 + headers.index("ProfitEUR"))
+            l_col = chr(65 + headers.index("LossEUR"))
             formula = f"=SUM('Realized Trades'.{p_col}2:{p_col}{len(rows)+1}) - SUM('Realized Trades'.{l_col}2:{l_col}{len(rows)+1})"
             cell = TableCell(valuetype="float", formula=formula)
             row.addElement(cell)
             totals_sheet.addElement(row)
 
-    # --- Add Total Interest BGN ---
+    # --- Add Total Interest EUR ---
     # Find the "Interest" sheet
     interest_sheet = next((s for s in sheets if s["title"] == "Interest"), None)
     if interest_sheet:
         interest_headers = interest_sheet["headers"]
         interest_rows = interest_sheet["rows"]
 
-        # Check if "amount BGN" column exists in the Interest sheet
-        if "amount BGN" in interest_headers:
+        # Check if "amount EUR" column exists in the Interest sheet
+        if "amount EUR" in interest_headers:
             # Add a blank row for spacing, as requested ("one line below other totals")
             totals_sheet.addElement(TableRow())
 
             interest_total_row = TableRow()
             # Label cell
             cell_label = TableCell()
-            cell_label.addElement(P(text="Total Interest (BGN)"))
+            cell_label.addElement(P(text="Total Interest (EUR)"))
             interest_total_row.addElement(cell_label)
 
-            # Formula cell for "amount BGN"
-            interest_col_index = interest_headers.index("amount BGN")
+            # Formula cell for "amount EUR"
+            interest_col_index = interest_headers.index("amount EUR")
             interest_col_letter = chr(65 + interest_col_index)
             # Assuming data starts from row 2 (after header)
             interest_formula = f"=SUM('Interest'.{interest_col_letter}2:{interest_col_letter}{len(interest_rows)+1})"
@@ -1201,7 +1202,7 @@ def write_ods_with_totals(output_dir, sheets, output_file_name):
             interest_total_row.addElement(cell_formula)
             totals_sheet.addElement(interest_total_row)
         else:
-            print("Warning: 'amount BGN' column not found in 'Interest' sheet.")
+            print("Warning: 'amount EUR' column not found in 'Interest' sheet.")
     else:
         print("Warning: 'Interest' sheet not found.")
 
@@ -1255,14 +1256,14 @@ def main():
     headers_nap_autopilot = ["name", "country", "sum", "paidtax"]
 
     headers_dividends_sheet = ["name", "ISIN", "currency code", "dividend", "withholding tax", "date",
-                               "currency rate", "dividend BGN", "withholding tax BGN", "permitted tax credit",
+                               "currency rate", "dividend EUR", "withholding tax EUR", "permitted tax credit",
                                "method", "applied tax credit", "tax due", "country"]
 
-    headers_dividends_table = ["name", "country", "income code", "method", "dividend BGN",
-                               "withholding tax BGN", "permitted tax credit", "applied tax credit", "tax due"]
+    headers_dividends_table = ["name", "country", "income code", "method", "dividend EUR",
+                               "withholding tax EUR", "permitted tax credit", "applied tax credit", "tax due"]
 
-    headers_interest = ["description", "date", "amount", "currency", "currency rate", "amount BGN",
-                        "withholding tax", "withholding tax BGN", "withholding tax date mismatch"]
+    headers_interest = ["description", "date", "amount", "currency", "currency rate", "amount EUR",
+                        "withholding tax", "withholding tax EUR", "withholding tax date mismatch"]
 
     # Initialize sheets list with existing sheets (if they exist)
     sheets = []
