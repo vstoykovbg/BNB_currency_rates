@@ -6,13 +6,16 @@ import re
 from datetime import datetime, timedelta, time
 from decimal import Decimal, getcontext, InvalidOperation, ROUND_HALF_UP
 
+# Local imports
+from currency_converter import look_for_currency_rate
+
 # Set global Decimal precision
 getcontext().prec = 28
 
 VALID_ACTION = "Spending cashback"
-VALID_CURRENCIES = ["EUR", "BGN"]
 
 def convert_date(time_str, currency):
+    VALID_CURRENCIES = ["EUR", "BGN"]
     try:
         date_part = time_str[:10]
         time_part = time_str[11:]
@@ -31,35 +34,6 @@ def convert_date(time_str, currency):
     except Exception as e:
         print(f"ERROR: Invalid date format or conversion failed: {e}")
         sys.exit(1)
-
-def look_for_currency_rate(code, date_str):
-    if code == "BGN":
-        return Decimal("1")
-    if code == "EUR":
-        return Decimal("1.95583")
-    year = date_str[-4:]
-    filenames = [f"{code}_{year}_corrected.csv", f"{code}_{year}.csv", f"{code}.csv"]
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    currency_dir = os.path.join(script_dir, "currency_rates")
-    paths_to_try = [os.path.join(currency_dir, fn) for fn in filenames] + filenames
-    for path in paths_to_try:
-        if os.path.isfile(path):
-            with open(path, newline='', encoding='utf-8') as f:
-                reader = csv.reader(f)
-                rows = list(reader)
-                if rows and not re.match(r'\d{2}\.\d{2}\.\d{4}', rows[0][0]):
-                    rows = rows[1:]
-                for r in rows:
-                    if r and r[0] == date_str:
-                        try:
-                            return Decimal(r[1])
-                        except InvalidOperation:
-                            print(f"ERROR: Invalid exchange rate value in {path} for date {date_str}")
-                            sys.exit(1)
-                print(f"ERROR: Rate not found for {code} on {date_str} in {path}")
-                sys.exit(1)
-    print(f"ERROR: No currency rate file found for {code} among {filenames}")
-    sys.exit(1)
 
 def print_usage():
     script_name = os.path.basename(sys.argv[0])
@@ -128,17 +102,17 @@ def process_csv(input_filename, output_filename=None, mode="total"):
                     amount = Decimal(row["Total"])
                     date_str = convert_date(row["Time"], currency)
                     rate = look_for_currency_rate(currency, date_str)
-                    bgn_less = (amount * rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-                    bgn_more = (amount * rate).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
-                    total_less += bgn_less
-                    total_more += bgn_more
+                    eur_less = (amount * rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                    eur_more = (amount * rate).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+                    total_less += eur_less
+                    total_more += eur_more
                     processed_rows.append({
                         "date": date_str,
                         "amount": amount,
                         "currency": currency,
                         "rate": rate,
-                        "bgn_less": bgn_less,
-                        "bgn_more": bgn_more
+                        "eur_less": eur_less,
+                        "eur_more": eur_more
                     })
                 except Exception as e:
                     print(f"ERROR processing row: {row}")
@@ -159,14 +133,14 @@ def process_csv(input_filename, output_filename=None, mode="total"):
                     sys.exit(1)
                 with open(output_filename, "w", newline='', encoding='utf-8') as out_file:
                     writer = csv.writer(out_file)
-                    writer.writerow(["Date", "Value in currency", "Currency code", "Currency rate", "Value in BGN (0.01)", "Value in BGN (0.000001)"])
+                    writer.writerow(["Date", "Value in currency", "Currency code", "Currency rate", "Value in EUR (0.01)", "Value in EUR (0.000001)"])
                     for r in processed_rows:
-                        writer.writerow([r["date"], r["amount"], r["currency"], r["rate"], r["bgn_less"], r["bgn_more"]])
+                        writer.writerow([r["date"], r["amount"], r["currency"], r["rate"], r["eur_less"], r["eur_more"]])
                     print(f"Sheet saved to: {output_filename}")
             elif mode == "total" and output_filename:
                 with open(output_filename, "w", encoding='utf-8') as out_file:
                     out_file.write(f"{accepted_total}\n")
-        print(f"💰 Total BGN: {accepted_total}")
+        print(f"💰 Total EUR: {accepted_total}")
 
     except Exception as e:
         print(f"ERROR: Failed to process CSV: {e}")
