@@ -1,225 +1,396 @@
-#!/usr/bin/python3
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+"""
+Изтегляне на валутни курсове от БНБ.
+
+Изходният курс е:
+- до 31.12.2025 г.: BGN за 1 единица чуждестранна валута;
+- от 01.01.2026 г.: EUR за 1 единица чуждестранна валута.
+
+За 1 януари първо се проверява файлът за януари. Декември на
+предходната година се изтегля само ако в януарските данни липсва
+курс за 1 януари.
+"""
 
 import argparse
-import requests
-import csv
-from io import StringIO
-from datetime import datetime, timedelta
 import calendar
+import csv
 import random
-import time
 import sys
-from decimal import Decimal, getcontext
+import time
+from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from io import StringIO
 
-def download_and_process_exchange_rate_data(year, currency):
-    def get_month_start_end_dates(year, month):
-        """Returns the first and last day of a given month in a year."""
-        first_day = datetime(year, month, 1)
-        last_day = datetime(year, month, calendar.monthrange(year, month)[1])
-        return first_day, last_day
+import requests
 
-    def validate_first_line(first_line, start_date, end_date):
-        """Validates the first line of the CSV data."""
-        # Join the first line if it was split by commas
-        if isinstance(first_line, list):
-            first_line = ",".join(first_line).strip()  # No extra space after the comma
-        
-        # Remove any leading/trailing whitespace or invisible characters (e.g., BOM)
-        first_line = first_line.strip()
-        print(f"first_line: \"{first_line}\"")  # Debugging output
 
+BNB_URL = (
+    "https://www.bnb.bg/Statistics/StExternalSector/StExchangeRates/"
+    "StERForeignCurrencies/index.htm"
+)
+REQUEST_TIMEOUT = 30
+
+
+def get_month_start_end_dates(year, month):
+    """Връща първата и последната дата на месеца."""
+    first_day = datetime(year, month, 1)
+    last_day = datetime(year, month, calendar.monthrange(year, month)[1])
+    return first_day, last_day
+
+
+def expected_csv_format(year):
+    """Форматът се определя от годината, а не чрез търсене в редовете."""
+    return "old" if year <= 2025 else "new"
+
+
+def validate_first_line(first_line, start_date, end_date):
+    """Проверява описателния първи ред на CSV файла."""
+    text = ",".join(first_line).strip().lstrip("\ufeff")
+
+    if start_date.year <= 2025:
         expected_start = "Курсове на българския лев"
-        expected_end = f"{start_date.strftime('%d.%m.%Y')} до {end_date.strftime('%d.%m.%Y')}"
-        
-        # Check if the expected start string is present in the first line
-        if expected_start not in first_line:
-            raise ValueError(f"First line does not contain '{expected_start}'.")
-        
-        # Check if the expected end string is present in the first line
-        if expected_end not in first_line:
-            raise ValueError(f"First line does not contain the expected date range '{expected_end}'.")
+    else:
+        expected_start = "Валутни курсове на чуждестранни валути"
 
-    def validate_headers(headers):
-        """Validates the headers of the CSV data."""
-        if len(headers) < 5:
-            raise ValueError("CSV headers are incomplete.")
-        
-        if headers[2].strip() != "за":
-            raise ValueError(f"Third column header is not 'за'. Found: '{headers[2]}'.")
-        if headers[3].strip() != "в BGN":
-            raise ValueError(f"Fourth column header is not 'в BGN'. Found: '{headers[3]}'.")
+    expected_period = (
+        f"{start_date:%d.%m.%Y} до {end_date:%d.%m.%Y}"
+    )
 
-    def download_data(start_date, end_date, currency):
-        """Downloads exchange rate data for a given date range."""
-        url = (
-            f"https://www.bnb.bg/Statistics/StExternalSector/StExchangeRates/StERForeignCurrencies/index.htm?"
-            f"downloadOper=true&group1=second&periodStartDays={start_date.day:02d}&periodStartMonths={start_date.month:02d}&periodStartYear={start_date.year}"
-            f"&periodEndDays={end_date.day:02d}&periodEndMonths={end_date.month:02d}&periodEndYear={end_date.year}&valutes={currency}&search=true"
-            f"&showChart=false&showChartButton=true&type=CSV"
+    if expected_start not in text:
+        raise ValueError(
+            f"Непознато описание на CSV файла. Очаквах '{expected_start}', "
+            f"получих: {text!r}"
         )
 
-        start_date_str = start_date.strftime("%d %B %Y")  # "01 January 2023"
-        end_date_str = end_date.strftime("%d %B %Y")      # "31 December 2023"
+    if expected_period not in text:
+        raise ValueError(
+            f"Неправилен период в CSV файла. Очаквах '{expected_period}', "
+            f"получих: {text!r}"
+        )
 
-        print(f"Preparing to download currency rates for {currency} from {start_date_str} to {end_date_str}...")
 
-        # Generate a random sleep duration between 1000 and 3000 milliseconds
-        sleep_duration_ms = random.randint(1000, 3000)
-        sleep_duration_s = sleep_duration_ms / 1000  # Convert milliseconds to seconds
+def validate_headers(headers, year):
+    """Проверява колоните според годината на изтегляните данни."""
+    headers = [item.strip().lstrip("\ufeff") for item in headers]
 
-        print(f"Sleeping for {sleep_duration_s:.3f} seconds... ", end="")
-        sys.stdout.flush()  # This will force the output to be printed immediately
-        time.sleep(sleep_duration_s)
-        print("Done sleeping.")
+    if year <= 2025:
+        expected = ["Период", "Код", "за", "в BGN", "за 1 BGN"]
+        if headers[:5] != expected:
+            raise ValueError(
+                f"Непознати заглавия за {year} г. "
+                f"Очаквах {expected}, получих {headers}."
+            )
+    else:
+        expected = [
+            "Период",
+            "Код",
+            "Валута за 1 евро",
+            "Евро за единица валута",
+        ]
+        if headers[:4] != expected:
+            raise ValueError(
+                f"Непознати заглавия за {year} г. "
+                f"Очаквах {expected}, получих {headers}."
+            )
 
-        # Fetch data from the URL
-        print("Fetching data... ", end="")
-        sys.stdout.flush()  # This will force the output to be printed immediately
-        response = requests.get(url)
-        if response.status_code != 200:
-            raise Exception(f"Failed to fetch data from {url} with status code {response.status_code}")
-        print("Data fetched successfully.")
 
-        # Parse the CSV data
-        csv_content = StringIO(response.text)
-        reader = csv.reader(csv_content, delimiter=',')
+def download_data(start_date, end_date, currency):
+    """Изтегля CSV данните от БНБ за зададения период."""
+    params = {
+        "downloadOper": "true",
+        "group1": "second",
+        "periodStartDays": f"{start_date.day:02d}",
+        "periodStartMonths": f"{start_date.month:02d}",
+        "periodStartYear": str(start_date.year),
+        "periodEndDays": f"{end_date.day:02d}",
+        "periodEndMonths": f"{end_date.month:02d}",
+        "periodEndYear": str(end_date.year),
+        "valutes": currency,
+        "search": "true",
+        "showChart": "false",
+        "showChartButton": "true",
+        "type": "CSV",
+    }
 
-        # Validate the first line
-        first_line = next(reader)  # Get the entire first row (split by commas)
-        validate_first_line(first_line, start_date, end_date)
+    print(
+        f"Изтегляне на {currency}: "
+        f"{start_date:%d.%m.%Y} – {end_date:%d.%m.%Y}"
+    )
 
-        # Validate the headers
+    # Кратка пауза между заявките към БНБ.
+    sleep_seconds = random.uniform(1.0, 3.0)
+    print(f"Изчакване {sleep_seconds:.2f} секунди...")
+    time.sleep(sleep_seconds)
+
+    response = requests.get(
+        BNB_URL,
+        params=params,
+        timeout=REQUEST_TIMEOUT,
+    )
+    response.raise_for_status()
+    response.encoding = response.apparent_encoding or "utf-8"
+
+    reader = csv.reader(StringIO(response.text), delimiter=",")
+
+    try:
+        first_line = next(reader)
         headers = next(reader)
-        validate_headers(headers)
+    except StopIteration as exc:
+        raise ValueError("CSV файлът от БНБ е празен или непълен.") from exc
 
-        # Return only the data lines (skip the first two lines)
-        data_lines = list(reader)
-        return data_lines
+    validate_first_line(first_line, start_date, end_date)
+    validate_headers(headers, start_date.year)
 
-    def parse_csv_data(data_lines, currency):
-        """Parses the CSV data and returns a dictionary of dates and rates."""
-        rates = {}
+    rows = list(reader)
+    print(f"Получени са {len(rows)} реда.")
+    return rows
 
-        for row in data_lines:
-            # Skip invalid rows (e.g., headers, empty rows)
-            if len(row) < 5 or not row[0].strip().replace(".", "").isdigit():
-                continue
 
-            try:
-                date = row[0].strip()
-                currency_code = row[1].strip()
-                quantity_str = row[2].strip()
-                rate_in_bgn_str = row[3].strip()
+def parse_csv_data(data_lines, currency, year):
+    """
+    Преобразува редовете в речник дата -> курс.
 
-                # Skip rows where quantity or rate is "n/a"
-                if quantity_str.lower() == "n/a" or rate_in_bgn_str.lower() == "n/a":
-                    print("Warning: n/a in the data for currency ", currency_code ," at date", date, ".")
+    За години до 2025 г. курсът е BGN за 1 единица валута:
+        колона 'в BGN' / колона 'за'.
+
+    От 2026 г. курсът е EUR за 1 единица валута:
+        колона 'Евро за единица валута'.
+    """
+    rates = {}
+    csv_format = expected_csv_format(year)
+
+    for row in data_lines:
+        if not row or len(row) < 4:
+            continue
+
+        date_text = row[0].strip()
+        currency_code = row[1].strip()
+
+        try:
+            date_obj = datetime.strptime(date_text, "%d.%m.%Y")
+        except ValueError:
+            # Празни редове или редове, които не са записи с дата.
+            continue
+
+        if currency_code != currency:
+            print(
+                f"Предупреждение: очаквана валута {currency}, "
+                f"получена {currency_code} на {date_text}. Редът се пропуска."
+            )
+            continue
+
+        try:
+            if csv_format == "old":
+                if len(row) < 4:
                     continue
 
-                quantity = Decimal(quantity_str)  # The "за" column (X units)
-                rate_in_bgn = Decimal(rate_in_bgn_str)  # The "в BGN" column (BGN for X units)
-                
-                # Check if the currency code matches
-                if currency_code != currency:
-                    raise ValueError(f"Expected currency code '{currency}' but found '{currency_code}' on {date}.")
+                quantity = Decimal(row[2].strip())
+                rate_bgn = Decimal(row[3].strip())
 
-                # Calculate rate for 1 unit: BGN per 1 currency unit
-                rate_per_1_unit = rate_in_bgn / quantity
-                rates[date] = rate_per_1_unit
-            except (ValueError, IndexError, ZeroDivisionError, InvalidOperation):
-                print("Warning: exception in parse_csv_data.")
-                continue  # Ignore rows with invalid data
-        
-        return rates
+                if quantity == 0:
+                    raise InvalidOperation
 
-    def fill_gaps_with_previous_rate(rates, start_date, end_date):
-        """Fills missing dates in the rates dictionary using the last available rate."""
-        all_dates = [start_date + timedelta(days=i) for i in range((end_date - start_date).days + 1)]
-        filled_rates = {}
-        last_rate = None
+                rate = rate_bgn / quantity
 
-        for date in all_dates:
-            date_str = date.strftime("%d.%m.%Y")
-            if date_str in rates:
-                last_rate = rates[date_str]
-            if last_rate is not None:
-                filled_rates[date_str] = last_rate
             else:
-                print(f"Warning: No rate available for {date_str} and earlier dates.")
-        
-        return filled_rates
+                # В новия формат това е четвъртата колона (индекс 3).
+                # Тя съдържа EUR за 1 единица чуждестранна валута.
+                rate = Decimal(row[3].strip())
 
-    # Download data for December of the previous year through to December of the current year
-    december_start, december_end = get_month_start_end_dates(year - 1, 12)
-    current_year_start, current_year_end = get_month_start_end_dates(year, 12)
+            if not rate.is_finite() or rate <= 0:
+                raise InvalidOperation
 
-    # Download data for the entire period from December of the previous year to December of the current year
-    all_data = []
-    for month in range(12, 13):  # Only December from the previous year
-        start_date, end_date = get_month_start_end_dates(year - 1, month)
-        december_data = download_data(start_date, end_date, currency)
-        if december_data:
-            all_data.append(december_data)
+            rates[date_obj.strftime("%d.%m.%Y")] = rate
+
+        except (InvalidOperation, ValueError, IndexError):
+            print(
+                f"Предупреждение: невалиден курс за {currency} "
+                f"на {date_text}. Редът се пропуска."
+            )
+
+    return rates
+
+
+def fill_gaps_with_previous_rate(rates, start_date, end_date):
+    """
+    Попълва липсващите календарни дни с последния известен курс.
+
+    Ако няма курс към началната дата или преди нея, датите до първия
+    наличен курс остават без стойност и се извежда предупреждение.
+    """
+    filled_rates = {}
+    last_rate = None
+    current_date = start_date
+
+    while current_date <= end_date:
+        date_text = current_date.strftime("%d.%m.%Y")
+
+        if date_text in rates:
+            last_rate = rates[date_text]
+
+        if last_rate is not None:
+            filled_rates[date_text] = last_rate
         else:
-            print(f"Warning: No data available for December {year - 1}.")
+            print(
+                f"Предупреждение: няма наличен курс за {date_text} "
+                "или за по-ранна дата."
+            )
 
-    for month in range(1, 13):  # For each month of the current year
-        start_date, end_date = get_month_start_end_dates(year, month)
-        monthly_data = download_data(start_date, end_date, currency)
-        if monthly_data:
-            all_data.append(monthly_data)
-        else:
-            print(f"Warning: No data available for {calendar.month_name[month]} {year}.")
-    
-    # Combine all data into a single list
+        current_date += timedelta(days=1)
+
+    return filled_rates
+
+
+def download_and_process_exchange_rate_data(year, currency):
+    """Изтегля и обработва курсовете за цялата календарна година."""
+    currency = currency.upper()
+
+    # 1. Първо теглим януари на текущата година.
+    january_start, january_end = get_month_start_end_dates(year, 1)
+    january_rows = download_data(january_start, january_end, currency)
+    january_rates = parse_csv_data(january_rows, currency, year)
+
     combined_rates = {}
-    for data_lines in all_data:
-        parsed_rates = parse_csv_data(data_lines, currency)
-        combined_rates.update(parsed_rates)
 
-    # Fill gaps for the entire period from December of the previous year to December of the current year
-    first_date = datetime(year - 1, 12, 1)
-    last_date = datetime(year, 12, 31)
+    # 2. Декември от предходната година е необходим само ако
+    #    в януарския файл няма курс за 1 януари.
+    january_first_text = january_start.strftime("%d.%m.%Y")
 
-    filled_rates = fill_gaps_with_previous_rate(combined_rates, first_date, last_date)
+    if january_first_text in january_rates:
+        print(
+            f"Наличен е курс за {january_first_text}; "
+            "декември от предходната година няма да се тегли."
+        )
+    elif year == 2026:
+        # От 01.01.2026 г. отчетната валута вече е EUR.
+        # Не използваме курс от декември 2025 г., защото той е в BGN.
+        print(
+            f"Няма курс за {january_first_text}. "
+            "Декември 2025 г. няма да се тегли, защото курсовете "
+            "за 2025 г. са в BGN, а за 2026 г. трябва да са в EUR."
+        )
+    else:
+        print(
+            f"Няма курс за {january_first_text}. "
+            f"Ще бъде изтеглен декември {year - 1} г. "
+            f"за да се използва предишният публикуван курс като курс "
+            f"за {january_first_text}."
+        )
 
-    # Filter rates to only include the desired year
-    final_rates = {date: rate for date, rate in filled_rates.items() if datetime.strptime(date, "%d.%m.%Y").year == year}
+        previous_dec_start, previous_dec_end = get_month_start_end_dates(
+            year - 1, 12
+        )
+        previous_dec_rows = download_data(
+            previous_dec_start, previous_dec_end, currency
+        )
+        previous_dec_rates = parse_csv_data(
+            previous_dec_rows, currency, year - 1
+        )
 
-    return final_rates
+        # fill_gaps_with_previous_rate() започва от 1 януари и не вижда
+        # дати от предходната година. Затова изрично пренасяме последния
+        # публикуван курс от декември върху 1 януари.
+        if previous_dec_rates:
+            last_previous_date = max(
+                previous_dec_rates,
+                key=lambda value: datetime.strptime(value, "%d.%m.%Y"),
+            )
+            january_rates[january_first_text] = previous_dec_rates[
+                last_previous_date
+            ]
+            print(
+                f"Курсът от {last_previous_date} ще бъде използван "
+                f"за {january_first_text}."
+            )
+        else:
+            print(
+                f"Предупреждение: няма публикуван курс за {currency} "
+                f"през декември {year - 1} г.; {january_first_text} "
+                "няма да може да бъде попълнен."
+            )
+
+    # 3. Добавяме януари.
+    combined_rates.update(january_rates)
+
+    # 4. Теглим февруари – декември на текущата година.
+    for month in range(2, 13):
+        month_start, month_end = get_month_start_end_dates(year, month)
+        month_rows = download_data(month_start, month_end, currency)
+        month_rates = parse_csv_data(month_rows, currency, year)
+        combined_rates.update(month_rates)
+
+    # 5. Попълваме липсващите дни.
+    year_start = datetime(year, 1, 1)
+    year_end = datetime(year, 12, 31)
+
+    filled_rates = fill_gaps_with_previous_rate(
+        combined_rates, year_start, year_end
+    )
+
+    # Резултатът съдържа само датите от заявената година.
+    return filled_rates
 
 
 def save_rates_to_csv(rates, filename):
-    """Saves the rates dictionary to a CSV file."""
-    with open(filename, 'w', newline='', encoding='utf-8') as f:
-        writer = csv.writer(f)
-        writer.writerow(['Date', 'Exchange Rate'])
-        for date, rate in rates.items():
-            # Format the rate to remove trailing zeros and unnecessary decimal points
-            formatted_rate = format(rate.normalize(), 'f').rstrip('0').rstrip('.')
-            writer.writerow([date, formatted_rate])
+    """Записва дата и курс в изходен CSV файл."""
+    with open(filename, "w", newline="", encoding="utf-8-sig") as file:
+        writer = csv.writer(file)
+        writer.writerow(["Date", "Exchange Rate"])
+
+        for date_text in sorted(
+            rates,
+            key=lambda value: datetime.strptime(value, "%d.%m.%Y"),
+        ):
+            # Не премахваме механично крайните нули: те може да са
+            # значещи при цели стойности.
+            formatted_rate = format(rates[date_text].normalize(), "f")
+            writer.writerow([date_text, formatted_rate])
+
 
 def main():
-    # Set up argument parsing
-    parser = argparse.ArgumentParser(description="Download and process currency exchange rates")
-    parser.add_argument('currency', help="Currency code (e.g., GBP, USD)")
-    parser.add_argument('year', type=int, help="Year for which to download the data (e.g., 2024)")
-    parser.add_argument('output_file', help="Output CSV file to save the rates")
+    parser = argparse.ArgumentParser(
+        description="Изтегляне на валутни курсове от БНБ."
+    )
+    parser.add_argument(
+        "currency",
+        help="Код на валутата, например USD, JPY, GBP",
+    )
+    parser.add_argument(
+        "year",
+        type=int,
+        help="Година, например 2025 или 2026",
+    )
+    parser.add_argument(
+        "output_file",
+        help="Име на изходния CSV файл",
+    )
 
     args = parser.parse_args()
 
-    # Download and process exchange rate data
-    rates = download_and_process_exchange_rate_data(args.year, args.currency)
+    if args.year < 1900 or args.year > 9998:
+        parser.error("Годината трябва да е между 1900 и 9998.")
 
-    # Check if rates are None or empty
-    if rates is None or not rates:
-        print("Failed to download or no rates available.")
-        return  # Exit the function early if rates are empty or None
+    try:
+        rates = download_and_process_exchange_rate_data(
+            args.year, args.currency
+        )
 
-    # Save the processed rates to the specified CSV file
-    save_rates_to_csv(rates, args.output_file)
-    print(f"Exchange rates for {args.currency} in {args.year} saved to {args.output_file}")
-    
+        if not rates:
+            print("Не са получени валутни курсове.")
+            sys.exit(1)
+
+        save_rates_to_csv(rates, args.output_file)
+        print(
+            f"Курсовете за {args.currency.upper()} за {args.year} г. "
+            f"са записани във файла {args.output_file}."
+        )
+
+    except (requests.RequestException, ValueError) as exc:
+        print(f"Грешка: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+
 if __name__ == "__main__":
     main()
