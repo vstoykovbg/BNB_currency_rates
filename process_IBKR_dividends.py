@@ -7,6 +7,9 @@ from decimal import Decimal, ROUND_HALF_UP, InvalidOperation
 from datetime import datetime
 from collections import Counter
 
+# Local imports
+from currency_converter import look_for_currency_rate
+
 ALLOWED_MODES = ["nap-autopilot", "table", "sheet"]
 
 duplicate_warning_count = 0
@@ -224,53 +227,6 @@ def check_withholding_tax_rate(dividend_amount, tax_amount, country_code, isin, 
 
 def round_decimal(value, rounding=ROUND_HALF_UP):
     return value.quantize(Decimal("0.01"), rounding=rounding)
-
-def look_for_currency_rate(code, date_str):
-    # date_str expected in DD.MM.YYYY format
-    code = code.upper()
-    if code == "BGN":
-        return Decimal("1")
-    if code == "EUR":
-        return Decimal("1.95583")
-
-    year = date_str[-4:]
-    filenames = [f"{code}_{year}_corrected.csv", f"{code}_{year}.csv", f"{code}.csv"]
-
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    currency_dir = os.path.join(script_dir, "currency_rates")
-    paths_to_try = [os.path.join(currency_dir, fn) for fn in filenames] + filenames
-
-    for path in paths_to_try:
-        if os.path.isfile(path):
-            try:
-                with open(path, newline='', encoding='utf-8') as f:
-                    reader = csv.reader(f)
-                    rows = list(reader)
-
-                    # Skip header if needed
-                    if rows and not re.match(r'\d{2}\.\d{2}\.\d{4}', rows[0][0]):
-                        rows = rows[1:]
-
-                    for r in rows:
-                        if r and r[0] == date_str:
-                            try:
-                                return Decimal(r[1])
-                            except InvalidOperation:
-                                print(f"ERROR: Invalid exchange rate value '{r[1]}' in {path} for date {date_str}")
-                                sys.exit(1)
-                            except Exception as e:
-                                print(f"ERROR: Unexpected issue converting exchange rate in {path} on {date_str}: {e}")
-                                sys.exit(1)
-
-                    print(f"ERROR: Rate not found for {code} on {date_str} in {path}")
-                    sys.exit(1)
-
-            except Exception as e:
-                print(f"ERROR: Failed to read currency file '{path}': {e}")
-                sys.exit(1)
-
-    print(f"ERROR: No currency rate file found for {code} among {filenames}")
-    sys.exit(1)
 
 def extract_base_desc(desc):
     """
@@ -631,20 +587,20 @@ def convert_result_fields(results):
         # Format the date for currency rate lookup (DD.MM.YYYY)
         date_str = r["date"].strftime("%d.%m.%Y")
         curr_rate = look_for_currency_rate(currency, date_str)
-        dividend_BGN = round_decimal(gross * curr_rate)
-        if dividend_BGN < Decimal("0.01"):
-            dividend_BGN = Decimal("0.01")
-        paidtax_BGN = round_decimal(tax_total * curr_rate)
+        dividend_EUR = round_decimal(gross * curr_rate)
+        if dividend_EUR < Decimal("0.01"):
+            dividend_EUR = Decimal("0.01")
+        paidtax_EUR = round_decimal(tax_total * curr_rate)
 
-        permitted_tax_credit = round_decimal(dividend_BGN * Decimal("0.05"))
+        permitted_tax_credit = round_decimal(dividend_EUR * Decimal("0.05"))
 
-        if paidtax_BGN == Decimal("0"):
+        if paidtax_EUR == Decimal("0"):
             tax_due = permitted_tax_credit
         else:
-            tax_due = max(Decimal("0"), permitted_tax_credit - paidtax_BGN)
-        applied_tax_credit = min(paidtax_BGN, permitted_tax_credit)
+            tax_due = max(Decimal("0"), permitted_tax_credit - paidtax_EUR)
+        applied_tax_credit = min(paidtax_EUR, permitted_tax_credit)
 
-        if paidtax_BGN == Decimal("0"):
+        if paidtax_EUR == Decimal("0"):
             method = "3"
             permitted_tax_credit = 0 # for consistency with nap-autopilot
         else:
@@ -665,15 +621,15 @@ def convert_result_fields(results):
             "date": date_str,
             "currency code": currency,
             "currency rate": f"{curr_rate:.5f}",
-            "dividend BGN": f"{dividend_BGN:.2f}",
-            "withholding tax BGN": f"{paidtax_BGN:.2f}",
+            "dividend EUR": f"{dividend_EUR:.2f}",
+            "withholding tax EUR": f"{paidtax_EUR:.2f}",
             "permitted tax credit": f"{permitted_tax_credit:.2f}",
             "method": method,
             "applied tax credit": f"{applied_tax_credit:.2f}",
             "tax due": f"{tax_due:.2f}",
             "income code": "8141",
-            "sum": f"{dividend_BGN:.2f}",
-            "paidtax": f"{paidtax_BGN:.2f}"
+            "sum": f"{dividend_EUR:.2f}",
+            "paidtax": f"{paidtax_EUR:.2f}"
         }
         converted.append(new_r)
     return converted
@@ -689,11 +645,11 @@ def write_output(results, output_file, mode):
             fieldnames = ["name", "country", "sum", "paidtax"]
         elif mode == "sheet":
             fieldnames = ["name", "ISIN", "currency code", "dividend", "withholding tax", "date",
-                          "currency rate", "dividend BGN", "withholding tax BGN", "permitted tax credit",
+                          "currency rate", "dividend EUR", "withholding tax EUR", "permitted tax credit",
                           "method", "applied tax credit", "tax due", "country"]
         elif mode == "table":
-            fieldnames = ["name", "country", "income code", "method", "dividend BGN",
-                          "withholding tax BGN", "permitted tax credit", "applied tax credit", "tax due"]
+            fieldnames = ["name", "country", "income code", "method", "dividend EUR",
+                          "withholding tax EUR", "permitted tax credit", "applied tax credit", "tax due"]
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
         for r in results:
