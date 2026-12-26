@@ -6,6 +6,12 @@ import sys
 from decimal import Decimal, ROUND_HALF_UP, ROUND_CEILING, InvalidOperation
 from datetime import datetime, time
 
+# Local imports
+from currency_converter import look_for_currency_rate
+
+# Set global Decimal precision
+getcontext().prec = 28
+
 # Expected CSV headers
 EXPECTED_HEADERS = [
     "Action", "Time", "ISIN", "Ticker", "Name", "No. of shares",
@@ -148,38 +154,6 @@ def round_decimal(value, rounding=ROUND_HALF_UP):
 def ceil_cent(value):
     return (value * 100).to_integral_value(rounding=ROUND_CEILING) / Decimal("100")
 
-def look_for_currency_rate(code, date_str):
-    # date_str expected in DD.MM.YYYY format; extract year
-    if code == "BGN":
-        return Decimal("1")
-    if code == "EUR":
-        return Decimal("1.95583")
-    year = date_str[-4:]
-    filenames = [f"{code}_{year}_corrected.csv", f"{code}_{year}.csv", f"{code}.csv"]
-    # Get directory of the script and build the path to the 'currency_rates' directory
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    currency_dir = os.path.join(script_dir, "currency_rates")
-    paths_to_try = [os.path.join(currency_dir, fn) for fn in filenames] + filenames
-    for path in paths_to_try:
-        if os.path.isfile(path):
-            with open(path, newline='', encoding='utf-8') as f:
-                reader = csv.reader(f)
-                rows = list(reader)
-                # If the first row doesn't look like a date (i.e., it's a header), skip it.
-                if rows and not re.match(r'\d{2}\.\d{2}\.\d{4}', rows[0][0]):
-                    rows = rows[1:]
-                for r in rows:
-                    if r and r[0] == date_str:
-                        try:
-                            return Decimal(r[1])
-                        except InvalidOperation:
-                            print(f"ERROR: Invalid exchange rate value in {path} for date {date_str}")
-                            sys.exit(1)
-                print(f"ERROR: Rate not found for {code} on {date_str} in {path}")
-                sys.exit(1)
-    print(f"ERROR: No currency rate file found for {code} among {filenames}")
-    sys.exit(1)
-
 def guess_the_country_tax_residence(isin):
     code = isin[:2]
     if not re.match(r'^[A-Z]{2}$', code):
@@ -246,8 +220,8 @@ def process_rows(rows):
         # In some cases when the withholding tax is computed wrongly as
         # less than half cent we may get 0.00 on the gross dividend field.
         # To prevent this we assume minimum 0.01 dividend. This does not
-        # impact taxes because 5% of less than 0.09 BGN is rounded to 0.
-        # We can't declare a tax smaller than 0.01 BGN, technically it's not possible).
+        # impact taxes because 5% of less than 0.09 EUR is rounded to 0.
+        # We can't declare a tax smaller than 0.01 EUR, technically it's not possible).
         
         # Note that errors due to gross rate not computed correctly because of
         # rounding errors on withholding taxes typically do not impact taxes
@@ -256,57 +230,57 @@ def process_rows(rows):
         
         # I can't think of other country that withholds taxes less than 5% (but over 0%).
         
-        dividend_BGN_v1 = round_decimal(gross_dividend * curr_rate, ROUND_HALF_UP)
-        dividend_BGN_v2 = round_decimal(gross_dividend_std * curr_rate, ROUND_HALF_UP)
-        dividend_BGN     = max( dividend_BGN_v1, dividend_BGN_v2, Decimal("0.01") )
+        dividend_EUR_v1 = round_decimal(gross_dividend * curr_rate, ROUND_HALF_UP)
+        dividend_EUR_v2 = round_decimal(gross_dividend_std * curr_rate, ROUND_HALF_UP)
+        dividend_EUR     = max( dividend_EUR_v1, dividend_EUR_v2, Decimal("0.01") )
 
-       #alt_dividend_BGN = round_decimal(gross_dividend_alt * curr_rate, ROUND_HALF_UP)
-       #alt_dividend_BGN = ceil_cent(gross_dividend_alt * curr_rate)
+       #alt_dividend_EUR = round_decimal(gross_dividend_alt * curr_rate, ROUND_HALF_UP)
+       #alt_dividend_EUR = ceil_cent(gross_dividend_alt * curr_rate)
 
-        alt_dividend_BGN = max( ceil_cent(gross_dividend_alt * curr_rate) ,  Decimal("0.01") )
+        alt_dividend_EUR = max( ceil_cent(gross_dividend_alt * curr_rate) ,  Decimal("0.01") )
 
-       #dividend_BGN_precise = round_decimal(gross_dividend * curr_rate, ROUND_HALF_UP)
-       #alt_dividend_BGN_precise = ceil_cent(gross_dividend * curr_rate)
+       #dividend_EUR_precise = round_decimal(gross_dividend * curr_rate, ROUND_HALF_UP)
+       #alt_dividend_EUR_precise = ceil_cent(gross_dividend * curr_rate)
 
-        paidtax_BGN = round_decimal(withholding_tax * curr_rate, ROUND_HALF_UP)
+        paidtax_EUR = round_decimal(withholding_tax * curr_rate, ROUND_HALF_UP)
 
 
         #******* Preventing 0.00 dividends ******************************
         # old code, max( ... , 0.01) is simpler
 
-#        if dividend_BGN < Decimal(0.05):
+#        if dividend_EUR < Decimal(0.05):
 #        
-#            total_csv_plus_paidtax_BGN = (total_csv + paidtax_BGN)
-#            # If CSV Total is provided and Currency (Total) is BGN, compare with computed dividend_BGN.
-#            if row["Currency (Total)"].upper() == "BGN" and total_csv is not None:
-#                if dividend_BGN < total_csv_plus_paidtax_BGN:
-#                    diff = abs(dividend_BGN - total_csv_plus_paidtax_BGN)
-#                    print(f"WARNING: Computed dividend_BGN ({dividend_BGN}) and (CSV Total ({total_csv}) + paidtax_BGN ({paidtax_BGN})) do not make sense for {row['Ticker']}. Difference: {diff}. Dividend_BGN will be {total_csv_plus_paidtax_BGN}.")
+#            total_csv_plus_paidtax_EUR = (total_csv + paidtax_EUR)
+#            # If CSV Total is provided and Currency (Total) is EUR, compare with computed dividend_EUR.
+#            if row["Currency (Total)"].upper() == "EUR" and total_csv is not None:
+#                if dividend_EUR < total_csv_plus_paidtax_EUR:
+#                    diff = abs(dividend_EUR - total_csv_plus_paidtax_EUR)
+#                    print(f"WARNING: Computed dividend_EUR ({dividend_EUR}) and (CSV Total ({total_csv}) + paidtax_EUR ({paidtax_EUR})) do not make sense for {row['Ticker']}. Difference: {diff}. Dividend_EUR will be {total_csv_plus_paidtax_EUR}.")
 #
-#                    #dividend_BGN = alt_dividend_BGN
-#                    dividend_BGN = total_csv_plus_paidtax_BGN
+#                    #dividend_EUR = alt_dividend_EUR
+#                    dividend_EUR = total_csv_plus_paidtax_EUR
 #
-#                    # dividend_BGN = Decimal(20.79) # for testing/debugging
+#                    # dividend_EUR = Decimal(20.79) # for testing/debugging
 
         # Compute tax credits and tax due (primary calculation)
-        permitted_tax_credit = round_decimal(dividend_BGN * Decimal("0.05"), ROUND_HALF_UP)
-        method = "1" if paidtax_BGN > Decimal("0") else "3"
-        if paidtax_BGN == 0:
+        permitted_tax_credit = round_decimal(dividend_EUR * Decimal("0.05"), ROUND_HALF_UP)
+        method = "1" if paidtax_EUR > Decimal("0") else "3"
+        if paidtax_EUR == 0:
             tax_due = permitted_tax_credit
             permitted_tax_credit = 0 # for consistency with nap-autopilot
         else:
-            tax_due = max(Decimal("0"), permitted_tax_credit - paidtax_BGN)
+            tax_due = max(Decimal("0"), permitted_tax_credit - paidtax_EUR)
 
-        if paidtax_BGN > 0:
-            if paidtax_BGN < permitted_tax_credit:
+        if paidtax_EUR > 0:
+            if paidtax_EUR < permitted_tax_credit:
                 print(f"WARNING: Withheld tax on the dividend is less than 5% of the dividend for {row['Ticker']} on {date_converted}. This is unusual and may be due to rounding errors and the deficiencies in the CSV data.")
         
         # Alternative tax due calculation using alternative rounding for dividend
-        permitted_tax_credit_alt = round_decimal(alt_dividend_BGN * Decimal("0.05"), ROUND_HALF_UP)
-        if paidtax_BGN == 0:
+        permitted_tax_credit_alt = round_decimal(alt_dividend_EUR * Decimal("0.05"), ROUND_HALF_UP)
+        if paidtax_EUR == 0:
             alt_tax_due = permitted_tax_credit_alt
         else:
-            alt_tax_due = max(Decimal("0"), permitted_tax_credit_alt - paidtax_BGN)
+            alt_tax_due = max(Decimal("0"), permitted_tax_credit_alt - paidtax_EUR)
         if tax_due != alt_tax_due:
             diff_tax = alt_tax_due - tax_due
             print(f"WARNING: Alternative tax due calculation for {row['Ticker']} on {date_converted} differs by {diff_tax} (primary: {tax_due}, alternative: {alt_tax_due}).")
@@ -328,11 +302,11 @@ def process_rows(rows):
             "date": date_converted,
             "currency_code": currency_code,
             "curr_rate": curr_rate,
-            "dividend_BGN": dividend_BGN,
-            "paidtax_BGN": paidtax_BGN,
+            "dividend_EUR": dividend_EUR,
+            "paidtax_EUR": paidtax_EUR,
             "permitted_tax_credit": permitted_tax_credit,
             "method": method,
-            "applied_tax_credit": min(paidtax_BGN, permitted_tax_credit),
+            "applied_tax_credit": min(paidtax_EUR, permitted_tax_credit),
             "tax_due": tax_due,
             "income_code": "8141"
         })
@@ -350,12 +324,12 @@ def write_output(processed, output_file, mode):
                 writer.writerow({
                     "name": row["name"],
                     "country": row["country"],
-                    "sum": f"{row['dividend_BGN']:.2f}",
-                    "paidtax": f"{row['paidtax_BGN']:.2f}"
+                    "sum": f"{row['dividend_EUR']:.2f}",
+                    "paidtax": f"{row['paidtax_EUR']:.2f}"
                 })
     elif mode == "sheet":
         headers = ["name", "currency code", "dividend", "withholding tax", "date", "currency rate",
-                   "dividend BGN", "withholding tax BGN", "permitted tax credit", "method",
+                   "dividend EUR", "withholding tax EUR", "permitted tax credit", "method",
                    "applied tax credit", "tax due", "country"]
         with open(output_file, "w", newline='', encoding='utf-8') as f:
             writer = csv.DictWriter(f, fieldnames=headers)
@@ -368,8 +342,8 @@ def write_output(processed, output_file, mode):
                     "withholding tax": f"{row['withholding_tax']:.2f}",
                     "date": row["date"],
                     "currency rate": f"{row['curr_rate']:.5f}",
-                    "dividend BGN": f"{row['dividend_BGN']:.2f}",
-                    "withholding tax BGN": f"{row['paidtax_BGN']:.2f}",
+                    "dividend EUR": f"{row['dividend_EUR']:.2f}",
+                    "withholding tax EUR": f"{row['paidtax_EUR']:.2f}",
                     "permitted tax credit": f"{row['permitted_tax_credit']:.2f}",
                     "method": row["method"],
                     "applied tax credit": f"{row['applied_tax_credit']:.2f}",
@@ -377,8 +351,8 @@ def write_output(processed, output_file, mode):
                     "country": row["country"]
                 })
     elif mode == "table":
-        headers = ["name", "country", "income code", "method", "dividend BGN",
-                   "withholding tax BGN", "permitted tax credit", "applied tax credit", "tax due"]
+        headers = ["name", "country", "income code", "method", "dividend EUR",
+                   "withholding tax EUR", "permitted tax credit", "applied tax credit", "tax due"]
         with open(output_file, "w", newline='', encoding='utf-8') as f:
             writer = csv.DictWriter(f, fieldnames=headers)
             writer.writeheader()
@@ -388,8 +362,8 @@ def write_output(processed, output_file, mode):
                     "country": row["country"],
                     "income code": row["income_code"],
                     "method": row["method"],
-                    "dividend BGN": f"{row['dividend_BGN']:.2f}",
-                    "withholding tax BGN": f"{row['paidtax_BGN']:.2f}",
+                    "dividend EUR": f"{row['dividend_EUR']:.2f}",
+                    "withholding tax EUR": f"{row['paidtax_EUR']:.2f}",
                     "permitted tax credit": f"{row['permitted_tax_credit']:.2f}",
                     "applied tax credit": f"{row['applied_tax_credit']:.2f}",
                     "tax due": f"{row['tax_due']:.2f}"
